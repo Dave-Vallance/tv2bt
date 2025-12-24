@@ -1,0 +1,109 @@
+import yfinance as yf
+import pandas as pd
+import numpy as np
+import pandas_ta as ta  # For EMA calculations
+from datetime import datetime, timedelta
+
+# Configuration
+CAPITAL = 10000  # Total starting capital
+PROFIT_TARGET = 0.02  # 2% profit target per trade
+STOP_LOSS = 0.005  # 0.5% stop-loss per trade
+STOCK_UNIVERSE = ['AAPL', 'MSFT', 'GOOGL', 'AMZN', 'TSLA', 'NVDA', 'META', 'NFLX', 'BABA', 'ORCL']  # Sample list; expand
+RATIO = [2, 6, 8]  # Distribution ratio for 3 stocks
+TOTAL_RATIO = sum(RATIO)
+SHORT_EMA = 9  # Short EMA period
+LONG_EMA = 21  # Long EMA period
+
+# Function to fetch fundamentals (unchanged)
+def get_fundamentals(ticker):
+    try:
+        stock = yf.Ticker(ticker)
+        info = stock.info
+        pe = info.get('trailingPE', np.nan)
+        eps = info.get('trailingEps', np.nan)
+        pb = info.get('priceToBook', np.nan)
+        return {'ticker': ticker, 'P/E': pe, 'EPS': eps, 'P/B': pb}
+    except:
+        return {'ticker': ticker, 'P/E': np.nan, 'EPS': np.nan, 'P/B': np.nan}
+
+# Function to select stocks (unchanged)
+def select_stocks():
+    data = [get_fundamentals(ticker) for ticker in STOCK_UNIVERSE]
+    df = pd.DataFrame(data)
+    filtered = df[(df['P/E'] < 30) & (df['EPS'] > 60) & (df['P/B'] < 15)]
+    selected = filtered.sort_values('P/E').head(3)
+    return selected['ticker'].tolist() if len(selected) >= 3 else []
+
+# Function to check EMA crossover
+def check_crossover(ticker, is_bullish=True):
+    try:
+        data = yf.Ticker(ticker).history(period='60d')  # Last 60 days for EMA calc
+        data['Short_EMA'] = ta.ema(data['Close'], length=SHORT_EMA)
+        data['Long_EMA'] = ta.ema(data['Close'], length=LONG_EMA)
+        # Check last two days
+        prev_short = data['Short_EMA'].iloc[-2]
+        prev_long = data['Long_EMA'].iloc[-2]
+        curr_short = data['Short_EMA'].iloc[-1]
+        curr_long = data['Long_EMA'].iloc[-1]
+        if is_bullish:
+            return curr_short > curr_long and prev_short <= prev_long  # Bullish crossover
+        else:
+            return curr_short < curr_long and prev_short >= prev_long  # Bearish crossover
+    except:
+        return False
+
+# Simulate buying (unchanged)
+def buy_stocks(tickers, capital):
+    allocations = [capital * r / TOTAL_RATIO for r in RATIO]
+    positions = {}
+    for i, ticker in enumerate(tickers):
+        qty = int(allocations[i] / yf.Ticker(ticker).history(period='1d')['Close'].iloc[-1])
+        positions[ticker] = {'qty': qty, 'entry_price': yf.Ticker(ticker).history(period='1d')['Close'].iloc[-1], 'allocation': allocations[i]}
+    return positions
+
+# Simulate selling and check exits (updated for crossover and new targets)
+def check_exit(positions, current_prices, selected_tickers):
+    total_value = sum(pos['qty'] * current_prices[ticker] for ticker, pos in positions.items())
+    total_cost = sum(pos['allocation'] for pos in positions.values())
+    profit_pct = (total_value - total_cost) / total_cost
+    
+    # Check for bearish crossover on any selected stock
+    bearish_crossover = any(check_crossover(ticker, is_bullish=False) for ticker in selected_tickers)
+    
+    if bearish_crossover or profit_pct >= PROFIT_TARGET or profit_pct <= -STOP_LOSS:
+        return True, profit_pct, "Crossover" if bearish_crossover else ("Target" if profit_pct >= PROFIT_TARGET else "Stop-Loss")
+    return False, profit_pct, None
+
+# Main trading loop (simulate daily)
+portfolio = {'capital': CAPITAL, 'positions': {}, 'in_trade': False, 'selected_stocks': []}
+for day in range(30):  # Simulate 30 days for better crossover detection
+    today = datetime.now() - timedelta(days=day)
+    if today.weekday() >= 5: continue  # Skip weekends
+    
+    # Select stocks daily (in case fundamentals change)
+    selected = select_stocks()
+    if not selected: continue
+    
+    if not portfolio['in_trade']:
+        # Check for bullish crossover on at least one selected stock
+        bullish_signal = any(check_crossover(ticker, is_bullish=True) for ticker in selected)
+        if bullish_signal:
+            portfolio['positions'] = buy_stocks(selected, portfolio['capital'])
+            portfolio['in_trade'] = True
+            portfolio['selected_stocks'] = selected
+            portfolio['capital'] -= sum(pos['allocation'] for pos in portfolio['positions'].values())
+            print(f"Day {day}: Bullish crossover detected. Bought {selected} with allocations {RATIO}")
+    
+    if portfolio['in_trade']:
+        # Get current prices
+        current_prices = {ticker: yf.Ticker(ticker).history(period='1d')['Close'].iloc[-1] for ticker in portfolio['positions']}
+        exit_trade, profit, reason = check_exit(portfolio['positions'], current_prices, portfolio['selected_stocks'])
+        if exit_trade:
+            total_value = sum(pos['qty'] * current_prices[ticker] for ticker, pos in portfolio['positions'].items())
+            portfolio['capital'] += total_value
+            print(f"Day {day}: Exited via {reason} with {profit*100:.2f}% profit. New capital: {portfolio['capital']:.2f}")
+            portfolio['positions'] = {}
+            portfolio['in_trade'] = False
+            portfolio['selected_stocks'] = []
+
+print("Simulation complete. Final capital:", portfolio['capital'])
